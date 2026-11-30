@@ -47,6 +47,7 @@ LATIDO_MAX = 20      # segundos sin latido de estado.json: el proceso se conside
 _calendario = components.declare_component(
     "calendario_fechas", path=str(REPO_ROOT / "components" / "calendario"))
 
+CANT_COLA = 15        # pedidos que muestra la cola por defecto (los más recientes)
 INTERVALO_COLA = 10  # segundos entre lecturas automáticas de la hoja COLA
 
 # Claves de widgets que deben sobrevivir al cambio de paso (Streamlit descarta el
@@ -161,13 +162,17 @@ CSS = """
 [class*="st-key-enviar_cola"] button:not(:disabled) { border-color:var(--acc); color:var(--acc); background:#fff; }
 
 /* cola */
-.st-key-cola_tabla { margin-top:.9rem; background:#fff; border:1px solid var(--bd); border-radius:14px; overflow-x:auto; }
-table.cola { width:100%; border-collapse:collapse; font-size:.93rem; }
-table.cola th { background:#f6f7f9; text-align:left; padding:.8rem 1rem; font-weight:600; border-bottom:1px solid var(--bd); white-space:nowrap; }
-table.cola td { padding:.6rem 1rem; border-bottom:1px solid #eef0f2; vertical-align:top; }
+.st-key-cola_tabla { background:#fff; border:1px solid var(--bd); border-radius:14px; overflow:auto; flex:none !important; height:calc(100vh - 330px); min-height:280px; }
+table.cola { width:100%; border-collapse:collapse; font-size:.93rem; table-layout:fixed; }
+table.cola th { background:#f6f7f9; text-align:left; padding:.65rem .9rem; font-weight:600; border-bottom:1px solid var(--bd); white-space:nowrap; position:sticky; top:0; }
+table.cola td { padding:.5rem .9rem; border-bottom:1px solid #eef0f2; vertical-align:middle; }
 table.cola tr:last-child td { border-bottom:none; }
-table.cola .id, table.cola .modo { font-family:'IBM Plex Mono', monospace; } table.cola .id { color:var(--mut); }
-table.cola .hotel { font-weight:600; } table.cola .obs { max-width:420px; color:#374151; } table.cola .na { color:#9ca3af; }
+table.cola .hotel { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } table.cola .na { color:#9ca3af; }
+table.cola .obs { color:#374151; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-key-consola_caja { background:#fff; border:1px solid var(--bd); border-radius:14px; padding:.2rem; flex:none !important; height:calc(100vh - 330px); min-height:280px; overflow:hidden; }
+.consola { display:flex; flex-direction:column-reverse; overflow:auto; height:calc(100vh - 348px); min-height:262px; }
+.consola pre { margin:0; padding:.6rem .8rem; font-family:'IBM Plex Mono', monospace; font-size:.78rem; line-height:1.35; white-space:pre-wrap; word-break:break-word; color:#1f2937; }
+.consola pre.vacia { color:var(--mut); font-family:inherit; font-size:.88rem; }
 .pill { font-size:.8rem; font-weight:700; padding:.2rem .65rem; border-radius:999px; white-space:nowrap; display:inline-block; }
 .pill.PENDIENTE { background:#e8eaee; color:#4b5563; } .pill.EN_CURSO { background:#e0e9fb; color:#1a3f8f; }
 .pill.OK { background:var(--ok-bg); color:var(--ok); } .pill.SALTEADO { background:#fdeec8; color:#7a4e00; }
@@ -839,6 +844,13 @@ def _pill(estado_crudo):
     return f'<span class="pill {esc(clase)}">{esc((estado_crudo or "PENDIENTE").strip() or "PENDIENTE")}</span>'
 
 
+def _estado_corto(estado_crudo):
+    """Etiqueta corta para la cola (un «ERROR: detalle» se ve como ERROR; el detalle está en Observaciones)."""
+    clase = cola.clasificar_estado(estado_crudo)
+    texto = clase if clase != "OTRO" else ((estado_crudo or "").strip() or "PENDIENTE")
+    return f'<span class="pill {esc(clase.replace(" ", "_"))}">{esc(texto)}</span>'
+
+
 def _fila_cola_html(p):
     habs, elegidas = _habitaciones_cola(p)
     registro_ok = bool(elegidas)
@@ -849,10 +861,11 @@ def _fila_cola_html(p):
     else:
         obs = " · ".join(t for t in (p["obs_allotment"], p["obs_tarifa"]) if t)
     na = '<span class="na">no aplica</span>'
-    return (f'<tr><td class="id">{esc(p["id"])}</td><td class="hotel">{esc(_nombre_hotel(p["hotel_codigo"]))}</td>'
-            f'<td>{esc(habs)}</td><td>{esc(p["cant"])}</td><td class="modo">{esc(p["modo"])}</td>'
-            f'<td>{na if na_allot else _pill(p["est_allotment"])}</td>'
-            f'<td>{na if na_tarifa else _pill(p["est_tarifa"])}</td><td class="obs">{esc(obs)}</td></tr>')
+    detalle_hotel = f'{p["id"]} · {habs} · {p["cant"]} fecha(s) · {p["modo"]}'
+    return (f'<tr><td class="hotel" title="{esc(detalle_hotel)}">{esc(_nombre_hotel(p["hotel_codigo"]))}</td>'
+            f'<td>{na if na_allot else _estado_corto(p["est_allotment"])}</td>'
+            f'<td>{na if na_tarifa else _estado_corto(p["est_tarifa"])}</td>'
+            f'<td class="obs" title="{esc(obs)}">{esc(obs)}</td></tr>')
 
 
 def _cola_datos(forzar=False):
@@ -904,20 +917,28 @@ def _tabla_cola():
         pedidos = [p for p in pedidos if p["estado"] == "PENDIENTE"]
     elif filtro == "Con error":
         pedidos = [p for p in pedidos if p["estado"] == "ERROR"]
+    total = len(pedidos)
+    if not st.session_state.get("cola_ver_todos"):
+        pedidos = pedidos[:CANT_COLA]
     with st.container(key="cola_tabla"):
         if not pedidos:
             st.markdown('<div class="ayuda" style="padding:1rem">No hay pedidos para mostrar.</div>',
                         unsafe_allow_html=True)
         else:
             st.markdown(
-                '<table class="cola"><thead><tr><th>ID_PEDIDO</th><th>Hotel</th><th>Habitaciones</th><th>Fechas</th>'
-                '<th>MODO</th><th>Allocation</th><th>Tarifa</th><th>Observaciones</th></tr></thead><tbody>'
+                '<table class="cola"><colgroup><col style="width:30%"><col style="width:14%"><col style="width:14%">'
+                '<col style="width:42%"></colgroup><thead><tr><th>Hotel</th><th>Allocation</th><th>Tarifa</th>'
+                '<th>Observaciones</th></tr></thead><tbody>'
                 + "".join(_fila_cola_html(p) for p in pedidos) + "</tbody></table>", unsafe_allow_html=True)
+    if total > CANT_COLA:
+        st.toggle(f"Ver los {total} pedidos (ahora: los últimos {CANT_COLA})", key="cola_ver_todos")
 
 
 def render_cola():
     _cargar_registro()
-    c_tit, c_fil, c_ref, c_ej = st.columns([4, 3, 0.8, 1.7])
+    state = _estado_ejecucion()
+    corriendo = state["running"]
+    c_tit, c_fil, c_ref, c_ej, c_ab = st.columns([3.2, 3, 0.7, 1.7, 1.3])
     c_tit.markdown('<div style="font-size:1.7rem;font-weight:600">Cola de pedidos</div>'
                    '<div class="ayuda">Esta vista lee la pestaña COLA del Sheet.</div>', unsafe_allow_html=True)
     with c_fil:
@@ -927,26 +948,35 @@ def render_cola():
         _cola_datos(forzar=True)
     cfg = user_config.cargar()
     lista, motivo = _config_lista(cfg)
-    corriendo = _estado_ejecucion()["running"]
     if c_ej.button("Ejecutar pendientes", type="primary", use_container_width=True, key="ejecutar_pendientes",
                    disabled=corriendo or not lista,
                    help=motivo or "Procesa los pedidos PENDIENTE según el MODO de cada fila (las cargadas a mano con MODO lectura solo dejan el plan en observaciones)."):
         lanzar_runner()
         st.rerun()
+    if c_ab.button("⏹ Abortar", key="abortar", use_container_width=True,
+                   disabled=not corriendo or state["abort_requested"],
+                   help="Corta al terminar el paso en curso, hace logout de Tourplan y deja lo que no se procesó en PENDIENTE para retomar."):
+        state["abort_requested"] = True
+        try:
+            state["stop_file"].touch()
+        except Exception:
+            pass
     if st.session_state.get("_lanzar") and not corriendo:        # viene de «Enviar y ejecutar»
         lanzar_runner(solo_pedido=st.session_state.pop("_lanzar"))
         st.rerun()
     if not lista:
         st.caption(motivo)
-    _tabla_cola()
-    st.markdown('<div class="ayuda" style="margin-top:.6rem">PENDIENTE: falta ejecutar (el número junto a «Cola» cuenta los '
-                'pedidos con alguna fase pendiente). EN CURSO: lo ejecuta una PC. SALTEADO: ya estaba cerrado. NO APLICA: la '
-                'fase no corresponde (allocation vacía, sin tarifa o fechas fuera de la vigencia de la tarifa). ERROR: no se '
-                'pudo cerrar; mirá Observaciones («Qué hacer»). &nbsp;&nbsp; El script no frena el lote por un error puntual y '
-                f'se puede retomar. La vista se actualiza sola cada {INTERVALO_COLA} segundos.</div>',
+    avisos = st.container()                                      # avisos de la ejecución (arriba, sobre las dos columnas)
+    col_cola, col_cons = st.columns([3, 2], gap="medium")
+    with col_cola:
+        _tabla_cola()
+    consola = col_cons.container(key="consola_caja")
+    st.markdown('<div class="ayuda" style="margin-top:.5rem">PENDIENTE: falta ejecutar (el número junto a «Cola» cuenta los '
+                'pedidos con alguna fase pendiente) · EN CURSO: lo ejecuta una PC · SALTEADO: ya estaba cerrado · NO APLICA: '
+                'la fase no corresponde · ERROR: pasá el mouse por Observaciones («Qué hacer»). El script no frena el lote por '
+                f'un error puntual y se puede retomar. La vista se actualiza sola cada {INTERVALO_COLA} segundos.</div>',
                 unsafe_allow_html=True)
-    st.markdown('<div style="height:1.2rem"></div>', unsafe_allow_html=True)
-    render_ejecucion()
+    render_ejecucion(avisos, consola)
 
 
 # ── Ejecución del runner (proceso hijo) ──────────────────────────────────
@@ -1011,40 +1041,34 @@ def lanzar_runner(solo_pedido=None):
     threading.Thread(target=_leer_proceso, args=(proc, state), daemon=True).start()
 
 
-def render_ejecucion():
-    """Avance de la ejecución: log del proceso, botón Abortar y resultado."""
+def render_ejecucion(avisos, consola):
+    """Avance de la ejecución: avisos arriba (en `avisos`), log del proceso en la consola (`consola`)."""
     state = _estado_ejecucion()
-    if not (state["running"] or state["log_lines"] or state["finished"]):
-        return
-    st.markdown("#### Ejecución")
-    if state["running"]:
-        st.caption("Corriendo en esta PC. Abortar corta al terminar el paso en curso, hace logout de Tourplan "
-                   "y deja lo que no se procesó en PENDIENTE para retomar.")
-        if st.button("⏹ Abortar", key="abortar", disabled=state["abort_requested"]):
-            state["abort_requested"] = True
-            try:
-                state["stop_file"].touch()
-            except Exception:
-                pass
-        if state["abort_requested"]:
-            st.warning("⏸️ Abortando: termina el paso en curso, hace logout y corta.")
-    if state["running"]:
-        _render_espera_licencia(state.get("run_dir"))
-    if state["log_lines"]:
-        st.code("".join(state["log_lines"][-300:]), language=None)
-    if state["running"] and state["finished"]:
-        state["running"] = False
-        rc = state["returncode"]
-        st.session_state["cola_ts"] = 0  # releer la cola con lo que dejó el runner
-        if rc == 0:
-            st.success("La corrida terminó. Revisá los estados y las observaciones de la cola: puede haber pedidos con ERROR.")
-        elif rc == ABORT_EXIT_CODE:
-            st.info("⏸️ Abortado. Lo que quedó sin procesar sigue PENDIENTE.")
-        elif rc == LICENCIAS_EXIT_CODE:
-            st.error("Licencias agotadas: Tourplan no tuvo licencias libres tras los reintentos. No se procesó nada: "
-                     "los pedidos siguen PENDIENTE; volvé a ejecutarlos más tarde.")
+    with consola:
+        if state["log_lines"]:
+            texto = "".join(state["log_lines"][-300:])
+            st.html(f'<div class="consola"><pre>{esc(texto)}</pre></div>')
         else:
-            st.error(f"El proceso terminó con error (código {rc}). Revisá el log en la vista Historial.")
+            st.html('<div class="consola"><pre class="vacia">Consola: acá se ve el avance cuando se ejecuta '
+                    'un pedido.</pre></div>')
+    with avisos:
+        if state["running"]:
+            if state["abort_requested"]:
+                st.warning("⏸️ Abortando: termina el paso en curso, hace logout y corta.")
+            _render_espera_licencia(state.get("run_dir"))
+        if state["running"] and state["finished"]:
+            state["running"] = False
+            rc = state["returncode"]
+            st.session_state["cola_ts"] = 0  # releer la cola con lo que dejó el runner
+            if rc == 0:
+                st.success("La corrida terminó. Revisá los estados y las observaciones de la cola: puede haber pedidos con ERROR.")
+            elif rc == ABORT_EXIT_CODE:
+                st.info("⏸️ Abortado. Lo que quedó sin procesar sigue PENDIENTE.")
+            elif rc == LICENCIAS_EXIT_CODE:
+                st.error("Licencias agotadas: Tourplan no tuvo licencias libres tras los reintentos. No se procesó nada: "
+                         "los pedidos siguen PENDIENTE; volvé a ejecutarlos más tarde.")
+            else:
+                st.error(f"El proceso terminó con error (código {rc}). Revisá el log en la vista Historial.")
     if state["running"]:
         time.sleep(1)
         st.rerun()
