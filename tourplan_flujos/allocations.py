@@ -347,6 +347,12 @@ def leer_dias(driver, fechas):
                 cache[f] = DiaAllocation(f, u, m, rel)
         return r, visibles
 
+    # Tras filtrar, la grilla puede tardar en reaparecer (en el log real el visor no existía todavía y el scroll
+    # fallaba con «Cannot set properties of null»): se espera a que esté antes de leer.
+    if not _esperar(driver, lambda: driver.execute_script(
+            _JS_DLG + "return !!dlg.querySelector('#days-tab cdk-virtual-scroll-viewport');"), timeout=40):
+        raise FlujoError("La grilla de días no apareció después de filtrar (#days-tab cdk-virtual-scroll-viewport): "
+                         "Tourplan tardó en responder o la allocation no tiene días cargados en ese rango.")
     scroll(0)
     r, visibles = absorber()
     if not visibles:

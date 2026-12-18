@@ -315,3 +315,15 @@ def test_ultima_fecha_cargada(drv_fresco):
     assert fl._ultima_fecha_cargada(drv) == BASE + timedelta(days=31)    # ~1 mes hasta que se amplía
     fl.filtrar_dias_hasta(drv, BASE + timedelta(days=100), hoy=BASE)
     assert fl._ultima_fecha_cargada(drv) == BASE + timedelta(days=100)
+
+
+def test_leer_dias_sin_grilla_da_error_claro_y_no_un_error_de_javascript(monkeypatch):
+    """Si la grilla de días no aparece tras filtrar (visor ausente), se informa con un FlujoError y no con
+    «Cannot set properties of null (setting 'scrollTop')»."""
+    class DriverSinGrilla:
+        def execute_script(self, *a, **k):
+            return False
+    monkeypatch.setattr(fl, "verificar_columnas_dias", lambda d: None)
+    monkeypatch.setattr(fl.tp, "VELOCIDAD", 0.01)
+    with pytest.raises(fl.FlujoError, match="no apareció"):
+        fl.leer_dias(DriverSinGrilla(), [date(2027, 2, 17)])
