@@ -31,7 +31,7 @@ import streamlit.components.v1 as components
 from common.abort import ABORT_EXIT_CODE
 from allocation import cola, fechas as fch, registro
 from allocation.constantes import (
-    EXCLUDED_OPTIONS, HOJA_ALLOCATIONS, HOJA_COLA, HOJA_HABITACIONES, MODO_APLICAR,
+    EXCLUDED_OPTIONS, HOJA_ALLOCATIONS, HOJA_COLA, HOJA_HABITACIONES, MODO_APLICAR, SHEET_URL_DEFAULT,
     URLS_ENTORNO, URL_PRODUCCION,
 )
 from common import user_config
@@ -376,7 +376,7 @@ def render_topbar():
     cfg = user_config.cargar()
     vista = st.session_state["vista"]
     with st.container(key="topbar"):
-        c_tit, c_nuevo, c_cola, c_hist, c_esp, c_env, c_user = st.columns([2.3, 1.3, 1.05, 1.0, 3.75, 1.1, 2.2])
+        c_tit, c_nuevo, c_cola, c_hist, c_esp, c_env, c_sheet, c_user = st.columns([2.3, 1.3, 1.05, 1.0, 2.55, 1.1, 1.2, 2.2])
         c_tit.markdown('<span class="titulo">Cierre de allocation</span>', unsafe_allow_html=True)
         c_nuevo.button("Nuevo pedido", key="tab_nuevo", use_container_width=True,
                        type="primary" if vista == "nuevo" else "tertiary",
@@ -390,6 +390,8 @@ def render_topbar():
         prod = cfg["entorno"] == "produccion"
         c_env.markdown(f'<span class="entorno{" prod" if prod else ""}">{"PRODUCCIÓN" if prod else "TEST"}</span>',
                        unsafe_allow_html=True)
+        c_sheet.link_button("Sheet ↗", cfg["sheet_url"] or SHEET_URL_DEFAULT, type="tertiary", use_container_width=True,
+                            help="Abre el Google Sheet (ALLOCATIONS y COLA) en otra pestaña")
         if c_user.button(f"{cfg['nombre'] or 'Usuario'}  ⚙", key="user_btn", type="tertiary",
                          use_container_width=True, help="Configuración"):
             dialogo_configuracion()
