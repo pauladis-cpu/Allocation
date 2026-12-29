@@ -49,6 +49,7 @@ _calendario = components.declare_component(
 
 CANT_COLA = 15        # pedidos que muestra la cola por defecto (los más recientes)
 INTERVALO_COLA = 10  # segundos entre lecturas automáticas de la hoja COLA
+INTERVALO_BADGE_FUERA = 30  # ídem, para el globito de «Cola» cuando se está en otra vista
 
 # Claves de widgets que deben sobrevivir al cambio de paso (Streamlit descarta el
 # estado de los widgets que no se dibujan en una corrida).
@@ -893,10 +894,19 @@ def _pendientes_cola():
                                             cola.clasificar_estado(p["est_tarifa"])))
 
 
-@st.fragment(run_every=INTERVALO_COLA)
 def _badge_cola():
     """Globito con la cantidad de pedidos pendientes en la pestaña «Cola» (se actualiza solo): para acordarse de
-    ejecutar cuando se hacen varias cargas durante el día."""
+    ejecutar cuando se hacen varias cargas durante el día. Se refresca cada INTERVALO_COLA s en la vista Cola y
+    más espaciado en las demás: menos refrescos parciales = menos chances de que uno pise un cambio de vista."""
+    en_cola = st.session_state.get("vista") == "cola"
+
+    @st.fragment(run_every=INTERVALO_COLA if en_cola else INTERVALO_BADGE_FUERA)
+    def _fragment():
+        _dibujar_badge_cola()
+    _fragment()
+
+
+def _dibujar_badge_cola():
     n = _pendientes_cola()
     if not n:
         return
@@ -1013,6 +1023,7 @@ def lanzar_runner(solo_pedido=None):
     Configuración lo autoriza explícitamente."""
     cfg = user_config.cargar()
     state = _estado_ejecucion()
+    st.session_state.pop("_fin_corrida", None)
     base_url = URLS_ENTORNO[cfg["entorno"]]
     run_dir = LOGS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
     (run_dir / "screenshots").mkdir(parents=True)
@@ -1044,24 +1055,34 @@ def lanzar_runner(solo_pedido=None):
 
 
 def render_ejecucion(avisos, consola):
-    """Avance de la ejecución: avisos arriba (en `avisos`), log del proceso en la consola (`consola`)."""
+    """Avance de la ejecución: avisos arriba (en `avisos`), log del proceso en la consola (`consola`).
+    Mientras corre, cada bloque se refresca solo con un fragment (run_every=1) en vez de un sleep + rerun del script
+    entero: así un clic en otra vista no corta un bucle a medias ni deja restos de la vista anterior."""
     state = _estado_ejecucion()
-    with consola:
+    run_every = 1 if state["running"] else None
+
+    @st.fragment(run_every=run_every)
+    def _frag_consola():
         if state["log_lines"]:
             texto = "".join(state["log_lines"][-300:])
             st.html(f'<div class="consola"><pre>{esc(texto)}</pre></div>')
         else:
             st.html('<div class="consola"><pre class="vacia">Consola: acá se ve el avance cuando se ejecuta '
                     'un pedido.</pre></div>')
-    with avisos:
+
+    @st.fragment(run_every=run_every)
+    def _frag_avisos():
+        if state["running"] and state["finished"]:
+            state["running"] = False
+            st.session_state["cola_ts"] = 0  # releer la cola con lo que dejó el runner
+            st.session_state["_fin_corrida"] = state["returncode"]
+            st.rerun()                        # rerun completo: refresca botones, tabla y consola
         if state["running"]:
             if state["abort_requested"]:
                 st.warning("⏸️ Abortando: termina el paso en curso, hace logout y corta.")
             _render_espera_licencia(state.get("run_dir"))
-        if state["running"] and state["finished"]:
-            state["running"] = False
-            rc = state["returncode"]
-            st.session_state["cola_ts"] = 0  # releer la cola con lo que dejó el runner
+        elif "_fin_corrida" in st.session_state:
+            rc = st.session_state["_fin_corrida"]
             if rc == 0:
                 st.success("La corrida terminó. Revisá los estados y las observaciones de la cola: puede haber pedidos con ERROR.")
             elif rc == ABORT_EXIT_CODE:
@@ -1071,9 +1092,11 @@ def render_ejecucion(avisos, consola):
                          "los pedidos siguen PENDIENTE; volvé a ejecutarlos más tarde.")
             else:
                 st.error(f"El proceso terminó con error (código {rc}). Revisá el log en la vista Historial.")
-    if state["running"]:
-        time.sleep(1)
-        st.rerun()
+
+    with consola:
+        _frag_consola()
+    with avisos:
+        _frag_avisos()
 
 
 # ── Estado de las corridas (estado.json) e Historial ──────────────────────
@@ -1207,6 +1230,8 @@ def main():
     for k in list(st.session_state):
         if k in _CLAVES_PERSISTENTES or k.startswith("chk_") or k.startswith("hab_"):
             st.session_state[k] = st.session_state[k]
+    if st.session_state["vista"] != "cola":
+        st.session_state.pop("_fin_corrida", None)
     render_topbar()
     with st.container(key="page"):
         if st.session_state["vista"] == "cola":
